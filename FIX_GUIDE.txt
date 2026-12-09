@@ -1,0 +1,104 @@
+BEEP (EVENTBEEP) BACKEND ASSIGNMENT - FIX & CHANGE GUIDE
+========================================================
+
+1. HOW THE THREE ORIGINAL BUGS WERE FIXED
+-----------------------------------------
+
+Bug 1: City aliases were case-sensitive (test_city_aliases_ignore_case)
+- Problem:
+  CITY_ALIASES used lowercase keys ("bangalore", "gurgaon", "delhi", "navi mumbai"),
+  but normalize_city(city) looked up c = city.strip() without lowercasing it.
+  So "Bangalore" missed the lookup and returned "Bangalore" instead of "Bengaluru".
+- Fix (jobfeed/feed.py, lines 10-16):
+  Lowercase the stripped input before dictionary lookup:
+    CITY_ALIASES.get(c.lower(), c.title())
+  Also added guards so non-string or blank values return "".
+
+Bug 2: Experience range picked the highest number instead of the lowest (test_min_years_takes_the_lowest_number)
+- Problem:
+  min_years(experience) extracted digits with re.findall(r"\d+", e) and returned
+  int(nums[-1]) (the last/largest number). For "0-2 yrs", it returned 2; for
+  "1-3 years", it returned 3. Because is_fresher checks y <= 1, valid fresher
+  posts were excluded from the feed.
+- Fix (jobfeed/feed.py, lines 18-26):
+  Changed return int(nums[-1]) to:
+    min(int(n) for n in nums) if nums else None
+  Now "0-2 yrs" -> 0 and "1-3 years" -> 1, matching is_fresher (y <= 1).
+  Also added a guard for non-string experience values.
+
+Bug 3: Duplicate removal was case-sensitive (test_dedupe_ignores_case_and_tracking_params)
+- Problem:
+  dedupe(jobs) built keys as (j["company"], j["title"], j["city"]) using raw
+  values. Reposts with different casing (e.g., "Data Analyst" / "Pune" vs.
+  "DATA ANALYST" / "pune" with ?utm_source=feed) or city aliases were not merged.
+- Fix (jobfeed/feed.py, lines 33-44):
+  Normalized the key using stripped lowercase values and normalize_city():
+    company = (j.get("company") or "").strip().lower()
+    title = (j.get("title") or "").strip().lower()
+    city = normalize_city(j.get("city") or "").lower()
+    k = (company, title, city)
+
+
+2. NEW BACKEND FEATURES IMPLEMENTED
+------------------------------------
+
+A. search() function (jobfeed/feed.py, lines 49-78)
+- Exact signature:
+    search(jobs, city=None, role_contains=None, fresher_only=True)
+- Behavior:
+  * Deduplicates input via dedupe(jobs) without mutating the original list/dicts.
+  * Filters by is_fresher(job) when fresher_only=True; skips this filter when False.
+  * Matches city case-insensitively after normalize_city() (handles aliases like
+    "bangalore" <-> "Bengaluru" and "Navi Mumbai" <-> "Mumbai").
+  * Matches role_contains as a case-insensitive substring in job["title"].
+  * Safely handles None, blank strings, and missing dictionary fields.
+  * Normalizes "city" on returned copies and sorts results newest first by "posted_on".
+
+B. FastAPI REST endpoint (jobfeed/api.py, lines 1-59)
+- GET /jobs:
+  * Query params: city (optional), q (optional), fresher_only (optional, default true).
+  * Loads data/jobs.json using load(DATA_PATH) and delegates directly to search().
+  * Returns 200 JSON list sorted newest first ([] when no matches).
+  * Returns 400 on whitespace-only city/q, 422 on invalid fresher_only or strings
+    longer than 100 chars, and 500 if jobs.json fails to load.
+- GET /health:
+  * Returns {"status": "ok"} (200).
+- Swagger UI served automatically at /docs.
+
+
+3. WHERE CHANGES WERE MADE (ALL FILES)
+--------------------------------------
+
+Modified files inside job-feed-starter/:
+- jobfeed/feed.py
+  * Added encoding="utf-8" in load() (lines 6-8)
+  * Fixed normalize_city() (lines 10-16)
+  * Fixed min_years() (lines 18-26)
+  * Updated is_fresher() to use job.get("experience") (lines 28-31)
+  * Fixed dedupe() (lines 33-44)
+  * Updated fresher_feed() to safely read city (lines 46-47)
+  * Added search() (lines 49-78)
+- README.md
+  * Added project structure, install steps, run/test commands, and API examples.
+
+Created files inside job-feed-starter/:
+- jobfeed/api.py       - FastAPI app with GET /jobs and GET /health
+- tests/test_search.py - 8 unit tests for search()
+- tests/test_api.py    - 7 FastAPI endpoint & validation tests
+- NOTES.md             - 7-line summary required by Beep (max 10 lines)
+- requirements.txt     - fastapi, uvicorn, pytest, httpx
+- .gitignore           - ignores __pycache__/, *.py[cod], .pytest_cache/, .venv/, venv/
+
+Unchanged starter files:
+- tests/test_feed.py   - Original 3 tests kept completely untouched
+- data/jobs.json       - Original 325 job records kept untouched
+- ISSUE.md             - Original issue specification kept untouched
+
+
+4. VERIFICATION SUMMARY
+-----------------------
+- Command run: python -m pytest -v
+- Result: 18 passed in 0.55s (3 original tests + 8 search tests + 7 API tests)
+- Live server check: uvicorn jobfeed.api:app returned 200 on /health, /jobs (164
+  fresher records), /jobs?city=Pune&q=analyst (1 record: J156), and /docs.
+- Pushed to GitHub: https://github.com/Hemangi004/beep-engineering-task.git (main, commit db4ef6a)
